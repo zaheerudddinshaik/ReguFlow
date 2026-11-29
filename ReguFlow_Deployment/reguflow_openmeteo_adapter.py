@@ -9,7 +9,7 @@ LONGITUDE = 80.6480
 TIMEZONE = "Asia/Kolkata"
 
 AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
-WEATHER_URL = "https://archive-api.open-meteo.com/v1/archive"
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 
 AIR_VARIABLES = [
     "pm2_5",
@@ -32,13 +32,38 @@ WEATHER_VARIABLES = [
 
 
 def fetch_json(url, params):
-    response = requests.get(
-        url,
-        params=params,
-        timeout=45,
-    )
-    response.raise_for_status()
-    return response.json()
+    import time
+
+    for attempt in range(3):
+
+        try:
+            response = requests.get(
+                url,
+                params=params,
+                timeout=45,
+            )
+
+            if response.status_code == 429:
+                raise RuntimeError(
+                    "Open-Meteo API rate limit reached. "
+                    "Please try again later."
+                )
+
+            if response.status_code in (500, 502, 503, 504):
+                if attempt < 2:
+                    time.sleep(2 ** (attempt + 1))
+                    continue
+
+            response.raise_for_status()
+            return response.json()
+
+        except (requests.Timeout, requests.ConnectionError):
+            if attempt == 2:
+                raise
+
+            time.sleep(2 ** (attempt + 1))
+
+    raise RuntimeError("Open-Meteo request failed.")
 
 
 
@@ -102,8 +127,6 @@ def normalize_model_columns(df):
 def fetch_current_inputs():
 
     now = pd.Timestamp.now(tz=TIMEZONE)
-    today = now.date()
-    start = today - pd.Timedelta(days=5)
 
     air = fetch_json(
         AIR_URL,
@@ -122,8 +145,8 @@ def fetch_current_inputs():
         {
             "latitude": LATITUDE,
             "longitude": LONGITUDE,
-            "start_date": str(start),
-            "end_date": str(today),
+            "past_days": 6,
+            "forecast_days": 1,
             "hourly": ",".join(WEATHER_VARIABLES),
             "timezone": TIMEZONE,
         },
