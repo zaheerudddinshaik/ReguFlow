@@ -42,16 +42,23 @@ def prepare_live_model_inputs(hourly_df, horizon_hours=1):
     if not isinstance(hourly_df, pd.DataFrame):
         raise TypeError("hourly_df must be a DataFrame")
 
-    checkpoint_path = (
+
+    from reguflow_inference_engine import load_model
+
+    _, checkpoint = load_model(
+        "ReguFlow",
+        horizon_hours
+    )
+
+    fold_dir = (
         PROJECT_DIR
-        / "reguflow_models"
-        / f"{horizon_hours}h"
-        / "reguflow_best.pt"
+        / "reguflow_walkforward"
+        / "fold_03"
     )
 
     scaler_path = (
-        PROJECT_DIR
-        / "reguflow_scaled"
+        fold_dir
+        / "scaled"
         / (
             f"HB_Colony_Vijayawada_{horizon_hours}h"
             "_reguflow_scaler.joblib"
@@ -59,18 +66,12 @@ def prepare_live_model_inputs(hourly_df, horizon_hours=1):
     )
 
     median_path = (
-        PROJECT_DIR
-        / "reguflow_imputed"
+        fold_dir
+        / "imputed"
         / (
             f"HB_Colony_Vijayawada_{horizon_hours}h"
             "_reguflow_training_feature_medians.csv"
         )
-    )
-
-    checkpoint = torch.load(
-        checkpoint_path,
-        map_location="cpu",
-        weights_only=False,
     )
 
     scaler = joblib.load(scaler_path)

@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 from functools import lru_cache
 
 import numpy as np
@@ -6,7 +6,7 @@ import pandas as pd
 import torch
 
 import train_reguflow as base
-from train_reguflow_coupled import CoupledReguFlowModel
+import json
 
 
 ROOT = Path(__file__).resolve().parent
@@ -18,16 +18,49 @@ POLLUTANTS = (
     "SO2", "CO", "Ozone"
 )
 
+
 MODEL_CONFIGS = {
-    "Original ReguFlow": (
-        "reguflow_models",
+    "ReguFlow": (
+        "reguflow_fast_training",
         base.ReguFlowModel
-    ),
-    "Coupled ReguFlow": (
-        "reguflow_coupled_models",
-        CoupledReguFlowModel
     )
 }
+
+MANIFEST_PATH = (
+    ROOT / "reguflow_fast_training"
+    / "fold_03" / "final_analysis"
+    / "final_model_manifest.json"
+)
+
+
+@lru_cache(maxsize=1)
+def load_manifest():
+
+    return json.loads(
+        MANIFEST_PATH.read_text(encoding="utf-8")
+    )
+
+
+def selected_checkpoint_path(horizon):
+
+    if horizon not in HORIZONS:
+        raise ValueError(
+            f"Unsupported horizon: {horizon}"
+        )
+
+    entry = load_manifest()[str(horizon)]
+
+    if entry["preprocessing_fold"] != "fold_03":
+        raise ValueError(
+            "Unexpected preprocessing fold."
+        )
+
+    path = Path(entry["checkpoint"])
+
+    if not path.is_file():
+        raise FileNotFoundError(path)
+
+    return path
 
 
 @lru_cache(maxsize=8)
@@ -43,11 +76,11 @@ def load_model(model_name, horizon):
             f"Unsupported horizon: {horizon}"
         )
 
-    folder, model_class = MODEL_CONFIGS[model_name]
 
-    checkpoint_path = (
-        ROOT / folder / f"{horizon}h" /
-        "reguflow_best.pt"
+    _, model_class = MODEL_CONFIGS[model_name]
+
+    checkpoint_path = selected_checkpoint_path(
+        horizon
     )
 
     checkpoint = torch.load(
@@ -73,33 +106,15 @@ def load_model(model_name, horizon):
     return model, checkpoint
 
 
+
 @lru_cache(maxsize=4)
 def load_test_data(horizon):
 
-    path = (
-        ROOT / "reguflow_scaled" /
-        f"HB_Colony_Vijayawada_{horizon}h_"
-        "reguflow_test_scaled.csv"
-    )
-
-    df = pd.read_csv(path)
-
-    df["Forecast_Issue_Time"] = pd.to_datetime(
-        df["Forecast_Issue_Time"]
-    )
-
-    df["Target_Time"] = pd.to_datetime(
-        df["Target_Time"]
-    )
-
-    if df["Forecast_Issue_Time"].duplicated().any():
-        raise ValueError(
-            f"Duplicate forecast issue times: {horizon}h"
-        )
-
-    return df.set_index(
-        "Forecast_Issue_Time",
-        drop=False
+    raise RuntimeError(
+        "Historical inference is disabled because the "
+        "previous scaled test datasets do not match "
+        "the selected Fold 03 checkpoints. "
+        "Use forecast_current for live inference."
     )
 
 
@@ -277,38 +292,42 @@ def forecast_all(issue_time, model_names=None):
     return pd.DataFrame(rows)
 
 
+
 if __name__ == "__main__":
 
-    times = available_issue_times()
+    print("=" * 70)
+    print("AQISTRATA - REGUFLOW CHECKPOINT SMOKE TEST")
+    print("=" * 70)
 
-    if not times:
-        raise RuntimeError(
-            "No common historical forecast issue times."
+    for horizon in HORIZONS:
+
+        model, checkpoint = load_model(
+            "ReguFlow",
+            horizon
         )
 
-    print("=" * 78)
-    print("AQISTRATA - REGUFLOW INFERENCE ENGINE")
-    print("=" * 78)
-
-    print("Available issue times:", len(times))
-    print("First issue time:", times[0])
-    print("Last issue time:", times[-1])
-
-    print("\nGenerating forecasts...\n")
-
-    results = forecast_all(times[0])
-
-    print(
-        results.to_string(
-            index=False,
-            float_format=lambda x: f"{x:.5f}"
+        temporal = torch.zeros(
+            (1, 48, 27),
+            dtype=torch.float32
         )
-    )
 
-    assert len(results) == 8
+        regulatory = torch.zeros(
+            (1, 48, 98),
+            dtype=torch.float32
+        )
 
-    assert results[
-        list(POLLUTANTS)
-    ].notna().all().all()
+        with torch.inference_mode():
 
-    print("\nRESULT: INFERENCE ENGINE SMOKE TEST PASSED")
+            output = model(
+                temporal,
+                regulatory
+            )
+
+        assert tuple(output.shape) == (1, 6)
+        assert torch.isfinite(output).all()
+
+        print(
+            f"{horizon}h checkpoint: PASS"
+        )
+
+    print("\nAll four ReguFlow checkpoints passed.")

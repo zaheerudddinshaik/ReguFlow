@@ -1,975 +1,1364 @@
-
+from pathlib import Path
 import warnings
+
+import numpy as np
 import pandas as pd
 import streamlit as st
-
-warnings.filterwarnings(
-    "ignore",
-    category=pd.errors.PerformanceWarning,
-)
+import plotly.express as px
+import plotly.graph_objects as go
 
 from reguflow_openmeteo_adapter import fetch_current_inputs
 from reguflow_live_regulatory import build_live_aqi_features
 from regulatory_state_live_features import build_regulatory_state_features
 from reguflow_current_forecast import forecast_current
+from reguflow_future_regulatory import forecast_future_regulatory
 
 st.set_page_config(
-    page_title='Forecasting Hidden Multi-Pollutant Regulatory States Beneath Future AQI',
-    page_icon="??",
+    page_title="ReguFlow",
+    page_icon="🌿",
     layout="wide",
+    initial_sidebar_state="expanded"
 )
 
-st.title('Forecasting Hidden Multi-Pollutant Regulatory States Beneath Future AQI')
-st.subheader("ReguFlow Current-Data Air Quality Forecasting")
+ROOT = Path(__file__).resolve().parent
 
-st.info(
-    "Experimental forecasting using Open-Meteo model-estimated "
-    "air-quality and meteorological inputs. "
-    "Not live CPCB station measurements or an officially "
-    "validated regulatory AQI forecast."
+GRAPH_DIR = (
+    ROOT / "final_model_comparison_graphs"
+    / "paper_final_six_models"
 )
 
 POLLUTANTS = [
-    "PM2.5",
-    "PM10",
-    "NO2",
-    "SO2",
-    "CO",
-    "Ozone",
+    "PM2.5", "PM10", "NO2",
+    "SO2", "CO", "Ozone"
 ]
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def get_forecasts():
-    df = fetch_current_inputs()
-    df = build_live_aqi_features(df)
-    df = build_regulatory_state_features(df)
-    predictions = forecast_current(df)
-    return predictions, df
+HORIZONS = [1, 6, 12, 24]
+
+GREEN = "#059669"
+
+st.markdown("""
+<style>
+.stApp {
+    background-color: #f8fafc;
+}
+.block-container {
+    padding-top: 2rem;
+    padding-bottom: 2rem;
+    max-width: 1500px;
+}
+[data-testid="stSidebar"] {
+    background-color: #edf5f2;
+}
+[data-testid="stMetric"] {
+    background: white;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 18px;
+}
+.aqi-card {
+    background: white;
+    border-radius: 15px;
+    border: 1px solid #e2e8f0;
+    padding: 20px;
+    min-height: 210px;
+    margin-bottom: 12px;
+    box-shadow: 0 3px 12px #00000008;
+}
+.aqi-label {
+    color: #64748b;
+    font-size: 15px;
+    font-weight: 600;
+}
+.aqi-number {
+    font-size: 38px;
+    font-weight: 750;
+    line-height: 1.3;
+}
+.aqi-detail {
+    color: #475569;
+    font-size: 13px;
+    margin-top: 6px;
+}
+</style>
+""", unsafe_allow_html=True)
+
+
+def category(aqi):
+
+    if not np.isfinite(aqi):
+        return "Unavailable", "#64748b"
+
+    if aqi <= 50:
+        return "Good", "#16a34a"
+    if aqi <= 100:
+        return "Satisfactory", "#65a30d"
+    if aqi <= 200:
+        return "Moderate", "#ca8a04"
+    if aqi <= 300:
+        return "Poor", "#ea580c"
+    if aqi <= 400:
+        return "Very Poor", "#dc2626"
+
+    return "Severe", "#881337"
+
+
+
+def aqi_card(label, row):
+
+    aqi = float(row["AQI"])
+    name, color = category(aqi)
+
+    timestamp = pd.Timestamp(
+        row["Timestamp"]
+    ).strftime("%d %b, %I:%M %p")
+
+    first = row.get(
+        "Dominant_Pollutant", "Unavailable"
+    )
+
+    second = row.get(
+        "Second_Dominant_Pollutant", "Unavailable"
+    )
+
+    st.markdown(f"""
+    <div class="aqi-card"
+         style="border-top:4px solid {color}">
+        <div class="aqi-label">{label}</div>
+        <div class="aqi-number"
+             style="color:{color}">{aqi:.1f}</div>
+        <div style="color:{color};font-weight:600">
+            {name}
+        </div>
+        <div class="aqi-detail">
+            Dominant: <b>{first}</b>
+        </div>
+        <div class="aqi-detail">
+            Second: <b>{second}</b>
+        </div>
+        <div class="aqi-detail">
+            {timestamp} IST
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_pipeline():
+
+    inputs = fetch_current_inputs()
+
+    inputs = build_live_aqi_features(inputs)
+    inputs = build_regulatory_state_features(inputs)
+
+    with warnings.catch_warnings():
+
+        warnings.filterwarnings(
+            "ignore",
+            category=pd.errors.PerformanceWarning,
+            message="DataFrame is highly fragmented.*"
+        )
+
+        predictions = forecast_current(inputs)
+
+    future = forecast_future_regulatory(
+        inputs, predictions
+    )
+
+    inputs = inputs.sort_values("Timestamp")
+    future = future.sort_values("Timestamp")
+
+    assert len(predictions) == 4
+
+    assert set(predictions["Model"]) == {
+        "ReguFlow"
+    }
+
+    assert set(predictions["Horizon_hours"]) == set(
+        HORIZONS
+    )
+
+    assert np.isfinite(
+        predictions[POLLUTANTS].to_numpy(dtype=float)
+    ).all()
+
+    selected = future[
+        future["Horizon_hours"].isin(HORIZONS)
+    ].sort_values("Horizon_hours")
+
+    assert len(selected) == 4
+    assert set(selected["Horizon_hours"]) == set(HORIZONS)
+
+    assert np.isfinite(
+        selected["AQI"].to_numpy(dtype=float)
+    ).all()
+
+    assert np.isfinite(
+        float(inputs.iloc[-1]["AQI"])
+    )
+
+    return inputs, predictions, future
+
+
+def chart(fig):
+
+    fig.update_layout(
+        template="plotly_white",
+        margin=dict(l=20, r=20, t=45, b=20),
+        hovermode="closest",
+        font=dict(size=13),
+        paper_bgcolor="white",
+        plot_bgcolor="white"
+    )
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
+
+
+def pollutant_column(df, pollutant):
+
+    matches = [
+        c for c in df.columns
+        if c.startswith(pollutant + " (")
+        and "__" not in c
+    ]
+
+    if len(matches) != 1:
+        raise ValueError(
+            f"Unexpected columns for {pollutant}"
+        )
+
+    return matches[0]
+
+
+def download(df, filename):
+
+    st.download_button(
+        label="Download " + filename,
+        data=df.to_csv(index=False).encode("utf-8-sig"),
+        file_name=filename,
+        mime="text/csv"
+    )
+
+
+
+
+
+
+LABELS = ["Current", "1h", "6h", "12h", "24h"]
+
+COLORS = [
+    "#64748b",
+    "#059669",
+    "#059669",
+    "#059669",
+    "#059669"
+]
+
+# =====================================================
+# SIDEBAR
+# =====================================================
 
 with st.sidebar:
-    st.header("Forecast Controls")
 
-    model = st.selectbox(
-        "Model",
-        ["Original ReguFlow", "Coupled ReguFlow"],
+    st.title("ReguFlow")
+
+    st.caption("Beyond a Single AQI Value")
+
+    st.divider()
+
+    page = st.radio(
+        "Navigation",
+        [
+            "AQI Overview",
+            "Pollutant Forecasting",
+            "Regulatory State Analysis",
+            "Same AQI, Different Conditions",
+            "Research Evaluation"
+        ]
     )
 
-    pollutant = st.selectbox(
-        "Pollutant",
-        POLLUTANTS,
+    st.divider()
+
+    st.markdown("**Forecast location**")
+    st.write("Vijayawada, Andhra Pradesh")
+
+    st.caption("16.5062 N, 80.6480 E")
+
+    if st.button(
+        "Refresh live data",
+        use_container_width=True
+    ):
+        load_pipeline.clear()
+
+    st.caption("Source: Open-Meteo estimates")
+
+    st.caption("Horizons: 1, 6, 12 and 24 hours")
+
+
+st.title("ReguFlow")
+
+st.markdown(
+    "Forecasting Hidden Multi-Pollutant "
+    "Regulatory States Beneath Future AQI"
+)
+
+# =====================================================
+# RESEARCH EVALUATION - INDEPENDENT OF LIVE API
+# =====================================================
+
+if page == "Research Evaluation":
+
+    st.subheader("Research evaluation")
+
+    graphs = sorted(GRAPH_DIR.glob("*.png"))
+
+    st.caption(
+        "Historical research evaluations using a "
+        "selected model subset. These are not an "
+        "independent evaluation of the deployed "
+        "checkpoints."
     )
 
-    if st.button("Refresh current data", use_container_width=True):
-        get_forecasts.clear()
-        st.rerun()
+    if not graphs:
 
-try:
-    with st.spinner("Fetching data and generating forecasts..."):
-        predictions, inputs = get_forecasts()
+        st.warning("Research graph folder is empty.")
 
-except Exception as exc:
-    st.error("Unable to generate forecasts.")
-    st.exception(exc)
+    else:
+
+        graph = st.selectbox(
+            "Select evaluation graph",
+            graphs,
+            format_func=lambda p: (
+                p.stem.replace("Graph_", "")
+                .replace("_", " ")
+            )
+        )
+
+        st.image(
+            str(graph),
+            use_container_width=True
+        )
+
+        st.download_button(
+            "Download graph",
+            data=graph.read_bytes(),
+            file_name=graph.name,
+            mime="image/png"
+        )
+
     st.stop()
 
-issue_time = predictions["Forecast_Issue_Time"].iloc[0]
 
-st.caption(
-    f"Location: HB Colony, Vijayawada | "
-    f"Latest input: {issue_time} IST | "
-    f"Source: Open-Meteo"
-)
+# =====================================================
+# LIVE FORECASTING PIPELINE
+# =====================================================
 
-selected = (
-    predictions[predictions["Model"] == model]
-    .sort_values("Horizon_hours")
-    .copy()
-)
+try:
 
-col1, col2, col3, col4 = st.columns(4)
+    with st.spinner(
+        "Retrieving data and generating forecasts..."
+    ):
 
-for column, horizon in zip(
-    [col1, col2, col3, col4],
-    [1, 6, 12, 24],
-):
-    value = selected.loc[
-        selected["Horizon_hours"] == horizon,
-        pollutant,
-    ].iloc[0]
+        inputs, predictions, future = load_pipeline()
 
-    unit = "mg/m?" if pollutant == "CO" else "µg/m³"
+except Exception as exc:
 
-    column.metric(
-        f"{horizon}-hour forecast",
-        f"{value:.2f} {unit}",
-    )
+    st.error("Unable to complete forecasting pipeline.")
 
-st.divider()
+    with st.expander("Technical details"):
+        st.exception(exc)
 
-st.subheader(f"{model}: {pollutant} Forecast")
+    st.stop()
 
-chart_data = selected[
-    ["Horizon_hours", pollutant]
-].set_index("Horizon_hours")
-
-st.line_chart(chart_data)
-
-st.caption(
-    "Chart points represent separate direct forecast horizons, "
-    "not a continuous hourly prediction trajectory."
-)
-
-st.subheader("All Predicted Pollutants")
-
-display_columns = [
-    "Horizon_hours",
-    "Target_Time",
-    *POLLUTANTS,
-]
-
-st.dataframe(
-    selected[display_columns].round(3),
-    use_container_width=True,
-    hide_index=True,
-)
-
-st.subheader("Original vs Coupled ReguFlow")
-
-comparison = predictions.pivot(
-    index="Horizon_hours",
-    columns="Model",
-    values=pollutant,
-)
-
-st.dataframe(
-    comparison.round(3),
-    use_container_width=True,
-)
-
-
-st.divider()
-
-st.divider()
-st.subheader("Future Regulatory Forecasts")
-
-st.caption(
-    "Scenario-based future AQI and regulatory-state estimates "
-    "at 1, 6, 12, and 24 hours. Intermediate hourly pollutant "
-    "values are interpolated between direct ReguFlow forecasts."
-)
-
-from reguflow_future_regulatory import (
-    forecast_future_regulatory,
-)
-
-@st.cache_data(ttl=1800, show_spinner=False)
-def get_future_regulatory(_history, _predictions):
-    return forecast_future_regulatory(
-        _history,
-        _predictions,
-    )
-
-with st.spinner("Calculating future regulatory states..."):
-    future = forecast_future_regulatory(
-        inputs,
-        predictions,
-    )
-
-future_selected = (
-    future[
-        (future["Model"] == model)
-        & future["Horizon_hours"].isin([1, 6, 12, 24])
-    ]
-    .sort_values("Horizon_hours")
-    .copy()
-)
-
-def aqi_category(value):
-    if pd.isna(value):
-        return "Unavailable"
-    if value <= 50:
-        return "Good"
-    if value <= 100:
-        return "Satisfactory"
-    if value <= 200:
-        return "Moderate"
-    if value <= 300:
-        return "Poor"
-    if value <= 400:
-        return "Very Poor"
-    return "Severe"
-
-future_selected["AQI_Category"] = (
-    future_selected["AQI"].apply(aqi_category)
-)
-
-st.markdown("#### Predicted AQI and Category")
-
-cols = st.columns(4)
-
-for col, (_, row) in zip(
-    cols,
-    future_selected.iterrows(),
-):
-    with col:
-        st.metric(
-            f"+{int(row['Horizon_hours'])}h AQI",
-            f"{row['AQI']:.0f}",
-        )
-        st.caption(
-            aqi_category(row["AQI"])
-        )
-
-st.markdown("#### Future AQI Trend")
-
-aqi_chart = (
-    future[future["Model"] == model]
-    .set_index("Timestamp")[["AQI"]]
-)
-
-st.line_chart(aqi_chart)
-
-st.caption(
-    "The hourly AQI trajectory is reconstructed from "
-    "interpolated concentrations, not 24 independent "
-    "hourly ReguFlow predictions."
-)
-
-st.markdown("#### Future Dominant Pollutants")
-
-st.dataframe(
-    future_selected[
-        [
-            "Horizon_hours",
-            "Timestamp",
-            "AQI",
-            "AQI_Category",
-            "Dominant_Pollutant",
-            "Dominance_Gap",
-        ]
-    ],
-    use_container_width=True,
-    hide_index=True,
-)
-
-st.markdown("#### Future Regulatory Dynamics")
-
-dynamic_features = [
-    "AQI_Boundary_Distance",
-    "AQI_Boundary_Velocity",
-    "Dominance_Stability_12h",
-    "ReguFlow_Top2_Dominance_Gap",
-    "ReguFlow_Competition_Flux",
-]
-
-selected_dynamic = st.selectbox(
-    "Regulatory dynamic feature",
-    dynamic_features,
-    key="future_dynamic_feature",
-)
-
-st.line_chart(
-    future[future["Model"] == model]
-    .set_index("Timestamp")[
-        [selected_dynamic]
-    ]
-)
-
-st.markdown("#### All Future Regulatory Features")
-
-from reguflow_inference_engine import load_model
-
-_, regulatory_checkpoint = load_model(
-    "Original ReguFlow",
-    1,
-)
-
-future_regulatory_columns = [
-    name
-    for name in regulatory_checkpoint["regulatory_features"]
-    if not name.endswith("__is_missing")
-    and name in future_selected.columns
-]
-
-st.dataframe(
-    future_selected[
-        [
-            "Horizon_hours",
-            "Timestamp",
-            *future_regulatory_columns,
-        ]
-    ],
-    use_container_width=True,
-    hide_index=True,
-)
-
-st.download_button(
-    "Download future regulatory predictions (CSV)",
-    data=future_selected.to_csv(
-        index=False
-    ).encode("utf-8-sig"),
-    file_name="Forecasting Hidden Multi-Pollutant Regulatory States Beneath Future AQI_future_regulatory.csv",
-    mime="text/csv",
-)
-
-
-st.subheader("Regulatory State Analysis")
-
-st.caption(
-    "Historical regulatory features calculated from "
-    "Open-Meteo model-estimated input data. "
-    "These are not future regulatory-state forecasts."
-)
 
 latest = inputs.iloc[-1]
 
-def display_value(name, digits=2):
-    value = latest.get(name, float("nan"))
-    if pd.isna(value):
-        return "N/A"
-    return f"{float(value):.{digits}f}"
-
-r1, r2, r3, r4 = st.columns(4)
-
-r1.metric(
-    "Latest estimated AQI",
-    display_value("AQI", 0),
+predictions = predictions.sort_values(
+    "Horizon_hours"
 )
 
-r2.metric(
-    "Dominant pollutant",
-    str(latest.get("Dominant_Pollutant", "N/A")),
+selected = future[
+    future["Horizon_hours"].isin(HORIZONS)
+].sort_values("Horizon_hours")
+
+states = pd.concat(
+    [inputs.tail(1), selected],
+    ignore_index=True
 )
 
-r3.metric(
-    "Dominance gap",
-    display_value("Dominance_Gap"),
-)
+states["Horizon"] = LABELS
 
-r4.metric(
-    "12h dominance stability",
-    display_value("Dominance_Stability_12h"),
-)
+issue = pd.Timestamp(latest["Timestamp"])
 
-tabs = st.tabs([
-    "Pollutant Subindices",
-    "Boundary Geometry",
-    "Velocity and Flux",
-    "Dominance and Competition",
-    "All Regulatory Features",
-])
+now = pd.Timestamp.now(
+    tz="Asia/Kolkata"
+).tz_localize(None)
 
-with tabs[0]:
-
-    st.markdown("#### Pollutant Subindices")
-
-    columns = [
-        c for c in inputs.columns
-        if c.endswith("__subindex")
-    ]
-
-    if columns:
-        st.line_chart(
-            inputs.set_index("Timestamp")[
-                columns
-            ].tail(72)
-        )
-
-        st.dataframe(
-            inputs[
-                ["Timestamp", *columns]
-            ].tail(24),
-            use_container_width=True,
-            hide_index=True,
-        )
-
-with tabs[1]:
-
-    st.markdown("#### Regulatory Boundary Geometry")
-
-    columns = [
-        c for c in inputs.columns
-        if (
-            "Boundary_Distance" in c
-            or c == "Nearest_AQI_Boundary"
-        )
-    ]
-
-    if columns:
-        selected_feature = st.selectbox(
-            "Boundary feature",
-            columns,
-            key="boundary_feature",
-        )
-
-        st.line_chart(
-            inputs.set_index("Timestamp")[
-                [selected_feature]
-            ].tail(72)
-        )
-
-with tabs[2]:
-
-    st.markdown("#### ReguFlow Velocity and Flux")
-
-    columns = [
-        c for c in inputs.columns
-        if (
-            "Boundary_Velocity" in c
-            or "Boundary_Flux" in c
-            or "ReguFlow_Signed_Distance" in c
-            or c == "ReguFlow_Competition_Flux"
-        )
-    ]
-
-    if columns:
-        selected_feature = st.selectbox(
-            "Dynamic regulatory feature",
-            columns,
-            key="dynamic_feature",
-        )
-
-        st.line_chart(
-            inputs.set_index("Timestamp")[
-                [selected_feature]
-            ].tail(72)
-        )
-
-with tabs[3]:
-
-    st.markdown("#### Dominance and Competition")
-
-    columns = [
-        "Dominance_Gap",
-        "Dominance_Stability_12h",
-        "ReguFlow_Top2_Dominance_Gap",
-        "ReguFlow_Competition_Flux",
-        "CoElevated_Count_Above_50",
-        "CoElevated_Count_Above_100",
-    ]
-
-    columns = [
-        c for c in columns
-        if c in inputs.columns
-    ]
-
-    if columns:
-        selected_feature = st.selectbox(
-            "Dominance feature",
-            columns,
-            key="dominance_feature",
-        )
-
-        st.line_chart(
-            inputs.set_index("Timestamp")[
-                [selected_feature]
-            ].tail(72)
-        )
-
-    if "Dominant_Pollutant" in inputs.columns:
-        st.dataframe(
-            inputs[
-                ["Timestamp", "Dominant_Pollutant"]
-            ].tail(24),
-            use_container_width=True,
-            hide_index=True,
-        )
-
-with tabs[4]:
-
-    st.markdown("#### Complete Regulatory Feature Table")
-
-    from reguflow_inference_engine import load_model
-
-    _, checkpoint = load_model(
-        "Original ReguFlow",
-        1,
-    )
-
-    regulatory_names = [
-        name
-        for name in checkpoint["regulatory_features"]
-        if not name.endswith("__is_missing")
-    ]
-
-    available = [
-        name
-        for name in regulatory_names
-        if name in inputs.columns
-    ]
-
-    missing = [
-        name
-        for name in regulatory_names
-        if name not in inputs.columns
-    ]
-
-    st.write(
-        f"Available numerical regulatory features: "
-        f"{len(available)} / {len(regulatory_names)}"
-    )
-
-    if missing:
-        st.warning(
-            "Unavailable features: " + ", ".join(missing)
-        )
-
-    st.dataframe(
-        inputs[
-            ["Timestamp", *available]
-        ].tail(48),
-        use_container_width=True,
-        hide_index=True,
-    )
-
-    st.download_button(
-        "Download regulatory features (CSV)",
-        data=inputs[
-            ["Timestamp", *available]
-        ].to_csv(index=False).encode("utf-8-sig"),
-        file_name="Forecasting Hidden Multi-Pollutant Regulatory States Beneath Future AQI_regulatory_features.csv",
-        mime="text/csv",
-    )
-
-
-st.subheader("Forecast Data Export")
-
-csv = predictions.to_csv(index=False).encode("utf-8-sig")
-
-st.download_button(
-    "Download all predictions (CSV)",
-    data=csv,
-    file_name="Forecasting Hidden Multi-Pollutant Regulatory States Beneath Future AQI_current_forecasts.csv",
-    mime="text/csv",
-)
-
-with st.expander("Data provenance and limitations"):
-    st.write(
-        "Air-quality inputs are Open-Meteo model estimates. "
-        "Meteorological inputs come from Open-Meteo. "
-        "The models were trained on historical station data, "
-        "so cross-source predictive accuracy has not been validated."
-    )
-    st.write(
-        "AQI-derived features use the project's existing "
-        "candidate regulatory calculations. "
-        "Forecast concentrations should not be interpreted "
-        "as certified CPCB AQI values."
-    )
-    st.write(
-        "Input freshness and unit mappings should be checked "
-        "before operational use."
-    )
-
-
-
-
-# FINAL_REGULATORY_FORECAST_FEATURES_V1
-
-st.divider()
-st.header("Future AQI Transitions and Regulatory Risk")
+age = (now - issue).total_seconds() / 3600
 
 st.caption(
-    "Experimental regulatory scenarios reconstructed from "
-    "direct 1h, 6h, 12h and 24h pollutant forecasts. "
-    "Intermediate hours are interpolated."
+    f"Vijayawada | Latest input: "
+    f"{issue:%d %b %Y, %I:%M %p} IST"
 )
 
-import numpy as np
+if age > 2:
 
-FINAL_HORIZONS = [1, 6, 12, 24]
-FINAL_BOUNDARIES = [50, 100, 200, 300, 400, 500]
-
-
-def final_aqi_category(value):
-    if pd.isna(value):
-        return "Unavailable"
-    if value <= 50:
-        return "Good"
-    if value <= 100:
-        return "Satisfactory"
-    if value <= 200:
-        return "Moderate"
-    if value <= 300:
-        return "Poor"
-    if value <= 400:
-        return "Very Poor"
-    return "Severe"
-
-
-def final_category_rank(value):
-    categories = [
-        "Good",
-        "Satisfactory",
-        "Moderate",
-        "Poor",
-        "Very Poor",
-        "Severe",
-    ]
-    return categories.index(value)
-
-
-def final_transition(previous, current):
-    if pd.isna(previous) or pd.isna(current):
-        return "Unavailable"
-
-    previous_category = final_aqi_category(previous)
-    current_category = final_aqi_category(current)
-
-    difference = (
-        final_category_rank(current_category)
-        - final_category_rank(previous_category)
+    st.warning(
+        f"Input data is {age:.1f} hours old. "
+        "Forecast horizons are relative to the "
+        "displayed input timestamp."
     )
-
-    if difference > 0:
-        return "Worsening"
-    if difference < 0:
-        return "Improving"
-    return "Same category"
-
-
-def final_boundary_proximity(value):
-    if pd.isna(value):
-        return np.nan
-
-    return min(
-        abs(float(value) - boundary)
-        for boundary in FINAL_BOUNDARIES
-    )
-
-
-def final_boundary_status(value):
-    distance = final_boundary_proximity(value)
-
-    if pd.isna(distance):
-        return "Unavailable"
-    if distance <= 5:
-        return "Near boundary"
-    if distance <= 15:
-        return "Approaching boundary"
-    return "Away from boundary"
-
-
-required_columns = [
-    "Model",
-    "Horizon_hours",
-    "Timestamp",
-    "AQI",
-    "Dominant_Pollutant",
-]
-
-missing_columns = [
-    c for c in required_columns
-    if c not in future.columns
-]
-
-if missing_columns:
-    st.error(
-        "Missing future regulatory columns: "
-        + str(missing_columns)
-    )
-    st.stop()
-
-final_data = future[
-    future["Horizon_hours"].isin(FINAL_HORIZONS)
-].copy()
-
-final_data["Horizon_hours"] = (
-    final_data["Horizon_hours"].astype(int)
-)
-
-final_data["AQI_Category"] = (
-    final_data["AQI"].apply(final_aqi_category)
-)
-
-final_data["Boundary_Proximity"] = (
-    final_data["AQI"].apply(final_boundary_proximity)
-)
-
-final_data["Boundary_Status"] = (
-    final_data["AQI"].apply(final_boundary_status)
-)
-
-final_data = final_data.sort_values(
-    ["Model", "Horizon_hours"]
-).reset_index(drop=True)
-
-final_data["Previous_AQI"] = (
-    final_data.groupby("Model")["AQI"].shift(1)
-)
-
-final_data["Previous_Dominant"] = (
-    final_data.groupby("Model")[
-        "Dominant_Pollutant"
-    ].shift(1)
-)
-
-final_data["Category_Transition"] = [
-    "First forecast"
-    if pd.isna(previous)
-    else final_transition(previous, current)
-    for previous, current in zip(
-        final_data["Previous_AQI"],
-        final_data["AQI"],
-    )
-]
-
-final_data["Dominant_Pollutant_Change"] = [
-    "First forecast"
-    if pd.isna(previous)
-    else (
-        "Changed"
-        if previous != current
-        else "Unchanged"
-    )
-    for previous, current in zip(
-        final_data["Previous_Dominant"],
-        final_data["Dominant_Pollutant"],
-    )
-]
-
-# -----------------------------------------
-# 1. Category transitions
-# -----------------------------------------
-
-st.subheader("1. Future AQI Category Transitions")
-
-selected_final = final_data[
-    final_data["Model"] == model
-].copy()
-
-st.dataframe(
-    selected_final[
-        [
-            "Horizon_hours",
-            "Timestamp",
-            "AQI",
-            "AQI_Category",
-            "Category_Transition",
-            "Dominant_Pollutant",
-            "Dominant_Pollutant_Change",
-        ]
-    ],
-    use_container_width=True,
-    hide_index=True,
-)
 
 st.caption(
-    "Category transitions compare consecutive displayed "
-    "forecast horizons, not every intermediate hour."
+    "Experimental forecasts using Open-Meteo "
+    "model estimates, not official CPCB measurements."
 )
 
-# -----------------------------------------
-# 2. Regulatory boundary risk
-# -----------------------------------------
-
-st.subheader("2. Future Regulatory Boundary Risk")
-
-risk_columns = [
-    "Horizon_hours",
-    "AQI",
-    "AQI_Category",
-    "Boundary_Proximity",
-    "Boundary_Status",
+sub_cols = [
+    pollutant_column(inputs, p) + "__subindex"
+    for p in POLLUTANTS
 ]
 
-for optional_column in [
-    "AQI_Boundary_Distance",
-    "AQI_Boundary_Velocity",
-    "Dominance_Gap",
-    "Dominance_Stability_12h",
-    "ReguFlow_Competition_Flux",
-]:
-    if optional_column in selected_final.columns:
-        risk_columns.append(optional_column)
+# =====================================================
+# PAGE 1: AQI OVERVIEW
+# =====================================================
 
-st.dataframe(
-    selected_final[risk_columns],
-    use_container_width=True,
-    hide_index=True,
-)
+if page == "AQI Overview":
 
-st.caption(
-    "Boundary proximity is the absolute distance "
-    "from the nearest configured AQI threshold. "
-    "Near boundary means within 5 AQI points; "
-    "approaching boundary means within 15. "
-    "These are descriptive indicators, not "
-    "calibrated probabilities of category change."
-)
+    st.subheader("Current & Future Air Quality")
 
-# -----------------------------------------
-# 3. Original vs Coupled comparison
-# -----------------------------------------
+    cards = st.columns(5)
 
-st.subheader("3. Original vs Coupled ReguFlow")
+    for i, (_, row) in enumerate(states.iterrows()):
 
-comparison = final_data.pivot(
-    index="Horizon_hours",
-    columns="Model",
-    values="AQI",
-)
+        with cards[i]:
 
-st.line_chart(comparison)
+            aqi_card(LABELS[i], row)
 
-st.markdown("#### Forecast Comparison")
+    st.subheader("24-hour AQI outlook")
 
-comparison_table = final_data[
-    [
-        "Model",
-        "Horizon_hours",
-        "AQI",
-        "AQI_Category",
-        "Dominant_Pollutant",
-        "Boundary_Proximity",
-    ]
-]
+    fig = go.Figure()
 
-st.dataframe(
-    comparison_table,
-    use_container_width=True,
-    hide_index=True,
-)
+    hist = inputs.tail(24)
 
-if {
-    "Original ReguFlow",
-    "Coupled ReguFlow",
-}.issubset(comparison.columns):
+    fig.add_trace(go.Scatter(
+        x=hist["Timestamp"],
+        y=hist["AQI"],
+        mode="lines",
+        name="Historical estimate",
+        line=dict(color="#64748b", width=3)
+    ))
 
-    disagreement = pd.DataFrame({
-        "Horizon_hours": comparison.index,
-        "Original_AQI": comparison[
-            "Original ReguFlow"
-        ].values,
-        "Coupled_AQI": comparison[
-            "Coupled ReguFlow"
-        ].values,
-    })
+    fig.add_trace(go.Scatter(
+        x=[issue] + future["Timestamp"].tolist(),
+        y=[latest["AQI"]] + future["AQI"].tolist(),
+        mode="lines",
+        name="Forecast scenario",
+        line=dict(
+            color=GREEN,
+            width=3,
+            dash="dash"
+        )
+    ))
 
-    disagreement["Absolute_AQI_Difference"] = (
-        disagreement["Original_AQI"]
-        - disagreement["Coupled_AQI"]
-    ).abs()
+    fig.add_trace(go.Scatter(
+        x=selected["Timestamp"],
+        y=selected["AQI"],
+        mode="markers",
+        name="Forecast horizons",
+        marker=dict(color=GREEN, size=11)
+    ))
 
-    st.markdown("#### Model Disagreement")
+    for boundary in [50, 100, 200, 300, 400]:
 
-    st.dataframe(
-        disagreement,
-        use_container_width=True,
-        hide_index=True,
+        fig.add_hline(
+            y=boundary,
+            line_dash="dot",
+            line_color="#cbd5e1"
+        )
+
+    fig.update_layout(
+        yaxis_title="Air Quality Index",
+        xaxis_title="Time (IST)",
+        height=400
+    )
+
+    chart(fig)
+
+    final = selected.iloc[-1]
+
+    st.info(
+        f"Over the next 24 hours, estimated AQI "
+        f"changes from {latest['AQI']:.1f} to "
+        f"{final['AQI']:.1f}. "
+        f"The predicted dominant pollutant at "
+        f"24 hours is {final['Dominant_Pollutant']}."
     )
 
     st.caption(
-        "Model disagreement measures differences "
-        "between forecasts. It is not a calibrated "
-        "uncertainty interval."
+        "Intermediate hourly states are derived "
+        "from interpolated concentration forecasts."
     )
 
-# -----------------------------------------
-# 4. Automated integrity checks
-# -----------------------------------------
+    with st.expander("AQI category scale"):
 
-st.subheader("4. Forecast Integrity Checks")
+        scale = st.columns(6)
 
-checks = {}
+        for col, (value, limits) in zip(
+            scale,
+            [
+                (25, "0-50"),
+                (75, "51-100"),
+                (150, "101-200"),
+                (250, "201-300"),
+                (350, "301-400"),
+                (450, "401-500")
+            ]
+        ):
 
-checks["Both models available"] = {
-    "Original ReguFlow",
-    "Coupled ReguFlow",
-}.issubset(set(final_data["Model"]))
+            name, color = category(value)
 
-checks["Four horizons per model"] = all(
-    set(group["Horizon_hours"]) == set(FINAL_HORIZONS)
-    for _, group in final_data.groupby("Model")
-)
+            col.markdown(
+                f'<b style="color:{color}">'
+                f'{name}</b>',
+                unsafe_allow_html=True
+            )
 
-checks["Eight horizon predictions"] = (
-    len(final_data) == 8
-)
+            col.caption(limits)
 
-checks["No duplicate model/horizon pairs"] = (
-    not final_data.duplicated(
-        ["Model", "Horizon_hours"]
-    ).any()
-)
+    download(
+        selected,
+        "ReguFlow_Future_AQI.csv"
+    )
 
-checks["All forecast AQI values present"] = (
-    final_data["AQI"].notna().all()
-)
 
-checks["All forecast AQI values finite"] = (
-    np.isfinite(
-        pd.to_numeric(
-            final_data["AQI"],
-            errors="coerce",
+# =====================================================
+# PAGE 2: POLLUTANT FORECASTING
+# =====================================================
+
+elif page == "Pollutant Forecasting":
+
+    st.subheader("Multi-pollutant forecasting")
+
+    a, b = st.columns(2)
+
+    pollutant = a.selectbox(
+        "Select pollutant",
+        POLLUTANTS
+    )
+
+    mode = b.radio(
+        "Prediction type",
+        ["Concentration", "Sub-index"],
+        horizontal=True
+    )
+
+    col = pollutant_column(inputs, pollutant)
+
+    if mode == "Concentration":
+
+        unit = (
+            "mg/m3" if pollutant == "CO"
+            else "ug/m3"
         )
-    ).all()
-)
 
-checks["All forecast AQI values nonnegative"] = (
-    final_data["AQI"].ge(0).all()
-)
+        values = [
+            float(latest[col])
+        ] + predictions[pollutant].tolist()
 
-checks["All dominant pollutants present"] = (
-    final_data["Dominant_Pollutant"]
-    .notna()
-    .all()
-)
+        ylabel = f"Concentration ({unit})"
 
-checks["24 scenario hours per model"] = all(
-    group["Timestamp"].nunique() == 24
-    for _, group in future.groupby("Model")
-)
+    else:
 
-checks["No duplicate scenario timestamps"] = (
-    not future.duplicated(
-        ["Model", "Timestamp"]
-    ).any()
-)
+        values = states[
+            col + "__subindex"
+        ].tolist()
 
-check_table = pd.DataFrame(
-    [
-        {
-            "Check": name,
-            "Status": "PASS" if passed else "FAIL",
+        ylabel = "Pollutant sub-index"
+
+    fig = go.Figure(go.Bar(
+        x=LABELS,
+        y=values,
+        marker_color=COLORS,
+        text=[
+            f"{v:.2f}" if np.isfinite(v)
+            else "Unavailable"
+            for v in values
+        ],
+        textposition="outside",
+        cliponaxis=False
+    ))
+
+    fig.update_layout(
+        title=f"{pollutant} - {mode}",
+        yaxis_title=ylabel,
+        xaxis_title="Forecast horizon",
+        height=380
+    )
+
+    if mode == "Sub-index":
+
+        for boundary in [50, 100, 200, 300, 400]:
+
+            if boundary <= max(
+                [v for v in values if np.isfinite(v)]
+                + [50]
+            ) + 25:
+
+                fig.add_hline(
+                    y=boundary,
+                    line_dash="dot",
+                    line_color="#94a3b8"
+                )
+
+    chart(fig)
+
+    st.subheader("All-pollutant sub-index patterns")
+
+    matrix = states[sub_cols].to_numpy(
+        dtype=float
+    ).T
+
+    table = pd.DataFrame(
+        matrix,
+        index=POLLUTANTS,
+        columns=LABELS
+    )
+
+    fig = go.Figure(go.Heatmap(
+        z=matrix,
+        x=LABELS,
+        y=POLLUTANTS,
+        zmin=0,
+        zmax=500,
+        colorscale=[
+            [0.0, "#16a34a"],
+            [0.1, "#16a34a"],
+            [0.10001, "#84cc16"],
+            [0.2, "#84cc16"],
+            [0.20001, "#eab308"],
+            [0.4, "#eab308"],
+            [0.40001, "#f97316"],
+            [0.6, "#f97316"],
+            [0.60001, "#dc2626"],
+            [0.8, "#dc2626"],
+            [0.80001, "#881337"],
+            [1.0, "#881337"]
+        ],
+        text=np.round(matrix, 1),
+        texttemplate="%{text}",
+        colorbar=dict(title="Sub-index")
+    ))
+
+    fig.update_layout(
+        height=350,
+        xaxis_title="Forecast horizon"
+    )
+
+    chart(fig)
+
+    st.caption(
+        "Sub-indices are calculated from predicted "
+        "pollutant concentrations using the project's "
+        "regulatory calculation pipeline."
+    )
+
+    with st.expander("Complete forecast values"):
+
+        concentration_table = pd.DataFrame({
+            p: [
+                latest[pollutant_column(inputs, p)]
+            ] + predictions[p].tolist()
+            for p in POLLUTANTS
+        }, index=LABELS)
+
+        st.markdown("**Concentrations**")
+
+        st.caption(
+            "CO: mg/m3; other pollutants: ug/m3."
+        )
+
+        st.dataframe(
+            concentration_table.round(3),
+            use_container_width=True
+        )
+
+        st.markdown("**Sub-indices**")
+
+        st.dataframe(
+            table.round(2),
+            use_container_width=True
+        )
+
+        download(
+            concentration_table.reset_index().rename(
+                columns={"index": "Horizon"}
+            ),
+            "ReguFlow_Concentrations.csv"
+        )
+
+        download(
+            table.reset_index().rename(
+                columns={"index": "Pollutant"}
+            ),
+            "ReguFlow_Subindices.csv"
+        )
+
+
+# =====================================================
+# PAGE 3: REGULATORY STATE ANALYSIS
+# =====================================================
+
+elif page == "Regulatory State Analysis":
+
+    st.subheader("Hidden regulatory states")
+
+    dominance = states[[
+        "Horizon",
+        "Dominant_Pollutant",
+        "Second_Dominant_Pollutant",
+        "Dominance_Gap",
+        "Dominance_Stability_12h",
+        "CoElevated_Count_Above_50",
+        "CoElevated_Count_Above_100"
+    ]].copy()
+
+    dominance["Dominance_Stability_12h"] = (
+        dominance["Dominance_Stability_12h"]
+        * 100
+    )
+
+    dominance = dominance.rename(columns={
+        "Dominant_Pollutant": "First dominant",
+        "Second_Dominant_Pollutant": "Second dominant",
+        "Dominance_Gap": "Dominance gap",
+        "Dominance_Stability_12h": "Stability (%)",
+        "CoElevated_Count_Above_50": "Above 50",
+        "CoElevated_Count_Above_100": "Above 100"
+    })
+
+    near_tie_threshold = 10
+
+    def classify_dominance(gap):
+
+        if pd.isna(gap) or not np.isfinite(gap) or gap < 0:
+            return "Unavailable"
+
+        if np.isclose(gap, 0, atol=1e-8, rtol=0):
+            return "Exact tie"
+
+        if gap <= near_tie_threshold:
+            return "Near-tie"
+
+        return "Clear dominance"
+
+    dominance["Near-tie status"] = (
+        dominance["Dominance gap"]
+        .apply(classify_dominance)
+    )
+
+    def highlight_dominance(value):
+
+        colors = {
+            "Exact tie": "background-color: #fee2e2; color: #991b1b",
+            "Near-tie": "background-color: #fef3c7; color: #92400e",
+            "Clear dominance": "background-color: #dcfce7; color: #166534",
+            "Unavailable": "color: #64748b"
         }
-        for name, passed in checks.items()
+
+        return colors.get(value, "")
+
+    styled = dominance.round(2).style.map(
+        highlight_dominance,
+        subset=["Near-tie status"]
+    )
+
+    st.dataframe(
+        styled,
+        hide_index=True,
+        use_container_width=True
+    )
+
+    competing = dominance[
+        dominance["Near-tie status"].isin(
+            ["Exact tie", "Near-tie"]
+        )
     ]
-)
 
-st.dataframe(
-    check_table,
-    use_container_width=True,
-    hide_index=True,
-)
+    if not competing.empty:
 
-if all(checks.values()):
-    st.success(
-        "All structural forecast integrity checks passed."
+        horizons = ", ".join(
+            competing["Horizon"].astype(str)
+        )
+
+        st.warning(
+            f"Closely competing dominant pollutants "
+            f"identified at: {horizons}. "
+            "Small sub-index changes may alter "
+            "which pollutant becomes dominant."
+        )
+
+    else:
+
+        st.caption(
+            "No near-tie conditions identified "
+            "among available states using the research threshold."
+        )
+
+    st.caption(
+        "Near-tie condition: dominance gap between "
+        "0 and 10 sub-index points (inclusive), "
+        "consistent with the project's regulatory "
+        "stress evaluation methodology."
     )
-else:
-    st.error(
-        "Some forecast integrity checks failed. "
-        "Review the table before using these results."
+
+    st.caption(
+        "Smaller dominance gaps indicate closer "
+        "competition between the two leading pollutants."
     )
+
+    horizon = st.selectbox(
+        "Explore regulatory state",
+        LABELS
+    )
+
+    row = states[
+        states["Horizon"] == horizon
+    ].iloc[0]
+
+    tab1, tab2, tab3 = st.tabs([
+        "Boundary Geometry",
+        "Regulatory Dynamics",
+        "Future Transitions"
+    ])
+
+    with tab1:
+
+        a, b = st.columns(2)
+
+        a.metric(
+            "Nearest AQI boundary",
+            f"{row['Nearest_AQI_Boundary']:.1f}"
+        )
+
+        b.metric(
+            "Distance to boundary",
+            f"{row['AQI_Boundary_Distance']:.1f}"
+        )
+
+        data = pd.DataFrame({
+            "Pollutant": POLLUTANTS,
+            "Boundary distance": [
+                row.get(
+                    p + "_Boundary_Distance",
+                    np.nan
+                )
+                for p in POLLUTANTS
+            ]
+        })
+
+        chart(px.bar(
+            data,
+            x="Pollutant",
+            y="Boundary distance",
+            text_auto=".1f",
+            color_discrete_sequence=[GREEN],
+            title=f"Boundary proximity - {horizon}"
+        ))
+
+        st.caption(
+            "A smaller distance means the pollutant "
+            "is closer to an AQI category boundary."
+        )
+
+    with tab2:
+
+        features = {
+            "Boundary velocity": "Boundary_Velocity",
+            "Boundary flux": "Boundary_Flux",
+            "Signed distance": "ReguFlow_Signed_Distance"
+        }
+
+        feature = st.selectbox(
+            "Select regulatory feature",
+            list(features)
+        )
+
+        data = pd.DataFrame({
+            "Pollutant": POLLUTANTS,
+            "Value": [
+                row.get(
+                    p + "_" + features[feature],
+                    np.nan
+                )
+                for p in POLLUTANTS
+            ]
+        })
+
+        a, b = st.columns(2)
+
+        a.metric(
+            "AQI boundary velocity",
+            f"{row['AQI_Boundary_Velocity']:.3f}"
+        )
+
+        b.metric(
+            "Competition flux",
+            f"{row['ReguFlow_Competition_Flux']:.4f}"
+        )
+
+        chart(px.bar(
+            data,
+            x="Pollutant",
+            y="Value",
+            title=f"{feature} - {horizon}",
+            color_discrete_sequence=[GREEN]
+        ))
+
+    with tab3:
+
+        previous_category = category(
+            float(latest["AQI"])
+        )[0]
+
+        previous_dominant = latest[
+            "Dominant_Pollutant"
+        ]
+
+        events = []
+
+        for _, r in future.iterrows():
+
+            new_category = category(
+                float(r["AQI"])
+            )[0]
+
+            new_dominant = r["Dominant_Pollutant"]
+
+            if new_category != previous_category:
+
+                events.append({
+                    "Time": r["Timestamp"],
+                    "Event": "AQI category change",
+                    "From": previous_category,
+                    "To": new_category
+                })
+
+            if new_dominant != previous_dominant:
+
+                events.append({
+                    "Time": r["Timestamp"],
+                    "Event": "Dominant pollutant switch",
+                    "From": previous_dominant,
+                    "To": new_dominant
+                })
+
+            previous_category = new_category
+            previous_dominant = new_dominant
+
+        if events:
+
+            st.dataframe(
+                pd.DataFrame(events),
+                hide_index=True,
+                use_container_width=True
+            )
+
+        else:
+
+            st.info(
+                "No regulatory transitions predicted "
+                "in the current scenario."
+            )
+
+        trend = st.selectbox(
+            "Explore future regulatory trend",
+            [
+                "Dominance_Gap",
+                "AQI_Boundary_Distance",
+                "ReguFlow_Competition_Flux"
+            ],
+            format_func=lambda x: x.replace("_", " ")
+        )
+
+        chart(px.line(
+            future,
+            x="Timestamp",
+            y=trend,
+            markers=True,
+            title=trend.replace("_", " "),
+            color_discrete_sequence=[GREEN]
+        ))
+
+        st.caption(
+            "Scenario-based transitions, not calibrated "
+            "risk probabilities or official health alerts."
+        )
+
+    with st.expander("Advanced regulatory features"):
+
+        from train_reguflow import REGULATORY_FEATURES
+
+        names = [
+            c for c in REGULATORY_FEATURES
+            if not c.endswith("__is_missing")
+        ]
+
+        table = pd.DataFrame({
+            "Feature": names,
+            "Value": [
+                row.get(name, np.nan)
+                for name in names
+            ]
+        })
+
+        st.dataframe(
+            table,
+            hide_index=True,
+            use_container_width=True
+        )
+
+        download(
+            future,
+            "ReguFlow_Regulatory_Scenario.csv"
+        )
+
+
+# =====================================================
+# PAGE 4: SAME AQI, DIFFERENT CONDITIONS
+# =====================================================
+
+elif page == "Same AQI, Different Conditions":
+
+    st.subheader(
+        "Same AQI, Different Pollution Conditions"
+    )
+
+    st.caption(
+        "Identify different pollutant compositions "
+        "hidden beneath identical or similar AQI values."
+    )
+
+    history = inputs.copy()
+    history["State_Source"] = "Historical estimate"
+
+    scenario = future.copy()
+    scenario["State_Source"] = "Future scenario"
+
+    pool = pd.concat(
+        [history, scenario],
+        ignore_index=True
+    )
+
+    pool = pool.dropna(
+        subset=[
+            "AQI",
+            "Dominant_Pollutant"
+        ] + sub_cols
+    ).reset_index(drop=True)
+
+    a, b = st.columns(2)
+
+    tolerance = a.slider(
+        "Maximum AQI difference",
+        0, 10, 0
+    )
+
+    scope = b.radio(
+        "Comparison scope",
+        [
+            "Future and historical",
+            "Future only"
+        ]
+    )
+
+    with st.expander("Advanced matching criteria"):
+
+        min_difference = st.slider(
+            "Minimum mean sub-index difference",
+            1, 50, 5
+        )
+
+        require_different = st.checkbox(
+            "Require different dominant pollutants",
+            value=False
+        )
+
+    future_ids = pool.index[
+        pool["State_Source"] == "Future scenario"
+    ].tolist()
+
+    candidate_ids = (
+        future_ids
+        if scope == "Future only"
+        else pool.index.tolist()
+    )
+
+    pairs = []
+
+    for i in future_ids:
+
+        x = pool.iloc[i]
+
+        for j in candidate_ids:
+
+            if i == j:
+                continue
+
+            if j in future_ids and j < i:
+                continue
+
+            y = pool.iloc[j]
+
+            if x["Timestamp"] == y["Timestamp"]:
+                continue
+
+            diff = abs(
+                float(x["AQI"]) - float(y["AQI"])
+            )
+
+            if diff > tolerance:
+                continue
+
+            if category(float(x["AQI"]))[0] != category(
+                float(y["AQI"])
+            )[0]:
+                continue
+
+            changed = (
+                x["Dominant_Pollutant"]
+                != y["Dominant_Pollutant"]
+            )
+
+            if require_different and not changed:
+                continue
+
+            composition = float(np.mean(
+                np.abs(
+                    x[sub_cols].to_numpy(dtype=float)
+                    - y[sub_cols].to_numpy(dtype=float)
+                )
+            ))
+
+            if composition < min_difference:
+                continue
+
+            pairs.append({
+                "A": i,
+                "B": j,
+                "AQI_Difference": diff,
+                "Composition_Difference": composition,
+                "Dominant_Changed": changed
+            })
+
+    if not pairs:
+
+        st.info(
+            "No matching states found. Increase the "
+            "AQI tolerance or adjust the advanced "
+            "matching criteria."
+        )
+
+    else:
+
+        matches = pd.DataFrame(pairs).sort_values(
+            [
+                "AQI_Difference",
+                "Dominant_Changed",
+                "Composition_Difference"
+            ],
+            ascending=[True, False, False]
+        ).reset_index(drop=True)
+
+        def pair_label(k):
+
+            pair = matches.iloc[k]
+
+            x = pool.iloc[int(pair["A"])]
+            y = pool.iloc[int(pair["B"])]
+
+            return (
+                f"AQI {x['AQI']:.2f} vs "
+                f"{y['AQI']:.2f} | "
+                f"{x['Timestamp']:%d %b %H:%M} vs "
+                f"{y['Timestamp']:%d %b %H:%M}"
+            )
+
+        chosen = st.selectbox(
+            f"Select matching pair ({len(matches)} found)",
+            matches.index.tolist(),
+            format_func=pair_label
+        )
+
+        pair = matches.iloc[chosen]
+
+        r1 = pool.iloc[int(pair["A"])]
+        r2 = pool.iloc[int(pair["B"])]
+
+        a, b = st.columns(2)
+
+        with a:
+
+            aqi_card("Condition A", r1)
+            st.caption(r1["State_Source"])
+
+        with b:
+
+            aqi_card("Condition B", r2)
+            st.caption(r2["State_Source"])
+
+        comparison = pd.DataFrame({
+            "Pollutant": POLLUTANTS,
+            "Condition A": [
+                float(r1[c]) for c in sub_cols
+            ],
+            "Condition B": [
+                float(r2[c]) for c in sub_cols
+            ]
+        })
+
+        chart(px.bar(
+            comparison,
+            x="Pollutant",
+            y=["Condition A", "Condition B"],
+            barmode="group",
+            text_auto=".1f",
+            title="Underlying pollutant composition",
+            color_discrete_sequence=[
+                GREEN, "#64748b"
+            ]
+        ))
+
+        a, b, c = st.columns(3)
+
+        a.metric(
+            "AQI difference",
+            f"{pair['AQI_Difference']:.2f}"
+        )
+
+        b.metric(
+            "Mean sub-index difference",
+            f"{pair['Composition_Difference']:.2f}"
+        )
+
+        c.metric(
+            "Dominant pollutant changed",
+            "Yes" if pair["Dominant_Changed"] else "No"
+        )
+
+        details = {
+            "Dominance gap": "Dominance_Gap",
+            "Dominance stability (0-1)":
+                "Dominance_Stability_12h",
+            "Subindices above 50":
+                "CoElevated_Count_Above_50",
+            "Subindices above 100":
+                "CoElevated_Count_Above_100"
+        }
+
+        comparison_table = pd.DataFrame({
+            "Regulatory indicator": list(details),
+            "Condition A": [
+                r1.get(c, np.nan)
+                for c in details.values()
+            ],
+            "Condition B": [
+                r2.get(c, np.nan)
+                for c in details.values()
+            ]
+        })
+
+        st.dataframe(
+            comparison_table.round(3),
+            hide_index=True,
+            use_container_width=True
+        )
+
+        similarity = (
+            "identical"
+            if pair["AQI_Difference"] == 0
+            else "similar"
+        )
+
+        st.info(
+            f"These conditions have {similarity} AQI "
+            f"values but their six pollutant sub-indices "
+            f"differ by an average of "
+            f"{pair['Composition_Difference']:.2f} points. "
+            "A single AQI value therefore does not "
+            "fully describe the pollution composition."
+        )
+
+        st.caption(
+            "Intermediate future states are derived "
+            "from interpolated forecasts. Matching "
+            "thresholds are research criteria."
+        )
+
+        download(
+            comparison,
+            "ReguFlow_Similar_AQI_Comparison.csv"
+        )
+
+
+# =====================================================
+# OPTIONAL TECHNICAL DETAILS
+# =====================================================
+
+with st.sidebar:
+
+    with st.expander("Technical information"):
+
+        checks = {
+            "Four forecast horizons":
+                len(predictions) == 4,
+
+            "ReguFlow model":
+                set(predictions["Model"]) == {"ReguFlow"},
+
+            "Finite predictions":
+                np.isfinite(
+                    predictions[POLLUTANTS].to_numpy(
+                        dtype=float
+                    )
+                ).all(),
+
+            "Timestamp alignment":
+                (
+                    pd.to_datetime(
+                        predictions["Target_Time"]
+                    )
+                    - pd.to_datetime(
+                        predictions["Forecast_Issue_Time"]
+                    )
+                ).eq(
+                    pd.to_timedelta(
+                        predictions["Horizon_hours"],
+                        unit="h"
+                    )
+                ).all(),
+
+            "48-hour continuity":
+                len(inputs) >= 48
+                and inputs.tail(48)["Timestamp"]
+                .diff().dropna()
+                .eq(pd.Timedelta(hours=1)).all()
+        }
+
+        for name, passed in checks.items():
+
+            st.write(
+                f"{name}: "
+                + ("PASS" if passed else "FAIL")
+            )
+
+
+st.divider()
 
 st.caption(
-    "Passing these checks confirms structural consistency, "
-    "not regulatory compliance or predictive accuracy."
+    "ReguFlow | Multi-pollutant regulatory "
+    "forecasting | Research prototype"
 )
 
-# -----------------------------------------
-# 5. Export
-# -----------------------------------------
-
-st.subheader("5. Export Final Forecast Results")
-
-st.download_button(
-    "Download AQI transitions and regulatory risk",
-    data=final_data.to_csv(
-        index=False
-    ).encode("utf-8-sig"),
-    file_name="future_regulatory_risk_results.csv",
-    mime="text/csv",
-    key="final_regulatory_export",
-)

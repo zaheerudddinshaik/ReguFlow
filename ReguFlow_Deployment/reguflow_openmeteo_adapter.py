@@ -48,15 +48,12 @@ def normalize_model_columns(df):
     names used by the trained ReguFlow models.
     """
 
-    import torch
 
-    checkpoint = torch.load(
-        Path(__file__).resolve().parent
-        / "reguflow_models"
-        / "1h"
-        / "reguflow_best.pt",
-        map_location="cpu",
-        weights_only=True,
+    from reguflow_inference_engine import load_model
+
+    _, checkpoint = load_model(
+        "ReguFlow",
+        1
     )
 
     expected = list(checkpoint["temporal_features"][:14])
