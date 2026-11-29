@@ -1,0 +1,34 @@
+{
+  "1": {
+    "configuration": "reference",
+    "checkpoint": "C:\\MINIProject\\cpcb_preprocessing\\reguflow_fast_training\\fold_03\\reference\\seed_42\\epochs_5\\models\\1h\\reguflow_best.pt",
+    "metadata": "C:\\MINIProject\\cpcb_preprocessing\\reguflow_fast_training\\fold_03\\reference\\seed_42\\epochs_5\\models\\1h\\training_metadata.json",
+    "preprocessing_fold": "fold_03",
+    "best_epoch": 4,
+    "validation_loss": 0.0916824452348418
+  },
+  "6": {
+    "configuration": "F1",
+    "checkpoint": "C:\\MINIProject\\cpcb_preprocessing\\reguflow_fast_training\\fold_03\\F1\\seed_42\\epochs_5\\models\\6h\\reguflow_best.pt",
+    "metadata": "C:\\MINIProject\\cpcb_preprocessing\\reguflow_fast_training\\fold_03\\F1\\seed_42\\epochs_5\\models\\6h\\training_metadata.json",
+    "preprocessing_fold": "fold_03",
+    "best_epoch": 4,
+    "validation_loss": 0.2407184858475962
+  },
+  "12": {
+    "configuration": "F2",
+    "checkpoint": "C:\\MINIProject\\cpcb_preprocessing\\reguflow_fast_training\\fold_03\\F2\\seed_42\\epochs_5\\models\\12h\\reguflow_best.pt",
+    "metadata": "C:\\MINIProject\\cpcb_preprocessing\\reguflow_fast_training\\fold_03\\F2\\seed_42\\epochs_5\\models\\12h\\training_metadata.json",
+    "preprocessing_fold": "fold_03",
+    "best_epoch": 5,
+    "validation_loss": 0.2681252763591757
+  },
+  "24": {
+    "configuration": "F1",
+    "checkpoint": "C:\\MINIProject\\cpcb_preprocessing\\reguflow_fast_training\\fold_03\\F1\\seed_42\\epochs_5\\models\\24h\\reguflow_best.pt",
+    "metadata": "C:\\MINIProject\\cpcb_preprocessing\\reguflow_fast_training\\fold_03\\F1\\seed_42\\epochs_5\\models\\24h\\training_metadata.json",
+    "preprocessing_fold": "fold_03",
+    "best_epoch": 5,
+    "validation_loss": 0.2893217357410781
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "model": "ReguFlow",
+  "horizon_hours": 12,
+  "train_rows": 12840,
+  "validation_rows": 1756,
+  "sequence_length": 48,
+  "temporal_features_per_step": 27,
+  "regulatory_features_per_step": 98,
+  "total_features_per_step": 125,
+  "total_lagged_features": 6000,
+  "temporal_hidden_size": 64,
+  "regulatory_hidden_size": 64,
+  "fusion_size": 64,
+  "decoder_size": 64,
+  "batch_size": 128,
+  "learning_rate": 0.0005,
+  "weight_decay": 0.001,
+  "maximum_epochs": 5,
+  "patience": 2,
+  "loss": "HuberLoss",
+  "optimizer": "Adam",
+  "target_standardization": "Training data only",
+  "target_columns": [
+    "Target_PM2.5 (µg/m³)",
+    "Target_PM10 (µg/m³)",
+    "Target_NO2 (µg/m³)",
+    "Target_SO2 (µg/m³)",
+    "Target_CO (mg/m³)",
+    "Target_Ozone (µg/m³)"
+  ],
+  "best_epoch": 5,
+  "best_validation_loss": 0.26812527635917577,
+  "device": "cpu",
+  "training_history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.21359550359185983,
+      "validation_loss": 0.31217503228600313
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.1540147287451961,
+      "validation_loss": 0.2860165780796277
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.14658602653448455,
+      "validation_loss": 0.274973793969339
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.14380952068764102,
+      "validation_loss": 0.2721982522950357
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.1420686029106657,
+      "validation_loss": 0.26812527635917577
+    }
+  ],
+  "fold": "fold_03",
+  "seed": 42,
+  "configuration": "F2",
+  "architecture_modified": false,
+  "data_directory": "C:\\MINIProject\\cpcb_preprocessing\\reguflow_walkforward\\fold_03\\scaled",
+  "elapsed_seconds": 57.4239963,
+  "test_data_used": false
+}
