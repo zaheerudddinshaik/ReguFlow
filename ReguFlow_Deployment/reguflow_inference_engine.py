@@ -55,7 +55,18 @@ def selected_checkpoint_path(horizon):
             "Unexpected preprocessing fold."
         )
 
-    path = Path(entry["checkpoint"])
+    saved_path = entry["checkpoint"].replace("\\", "/")
+
+    marker = "reguflow_fast_training/"
+
+    if marker not in saved_path:
+        raise ValueError(
+            "Invalid checkpoint path in manifest."
+        )
+
+    relative_path = marker + saved_path.split(marker, 1)[1]
+
+    path = ROOT / relative_path
 
     if not path.is_file():
         raise FileNotFoundError(path)
